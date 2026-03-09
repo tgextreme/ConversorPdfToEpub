@@ -1,0 +1,5 @@
+Distribucion de Conversor PDF a EPUB
+
+Autor: Tomas Gonzalez
+Uso permitido segun los terminos del proyecto.
+El software se entrega tal cual, sin garantias.

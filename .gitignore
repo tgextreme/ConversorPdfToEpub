@@ -1,0 +1,20 @@
+# Maven
+target/
+
+# IDE
+.classpath
+.project
+.settings/
+*.iml
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Installer script y descripción itch.io
+create_installer.py
+itchio_description.md
+
+# Artefactos generados por el instalador
+installer/
