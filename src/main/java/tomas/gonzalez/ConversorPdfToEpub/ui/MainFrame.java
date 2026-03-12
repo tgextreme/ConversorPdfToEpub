@@ -767,7 +767,8 @@ public class MainFrame extends JFrame {
                 + "<b>Conversor PDF → EPUB</b><br>"
                 + "v1.0<br><br>"
                 + "Apache PDFBox 3  ·  jsoup  ·  FlatLaf  ·  Java 21<br><br>"
-                + "<b>Creado por Tomás González</b><br><br>"
+                + "<b>Hecho por Tomás González</b><br>"
+                + "<small>Desarrollador · Formador · Técnico informático</small><br><br>"
                 + "<small>¿Necesitas soporte técnico o quieres colaborar?</small><br>"
                 + "<small>Escríbeme a: <b>tgextreme89@gmail.com</b></small>"
                 + "</html>",
