@@ -8,6 +8,7 @@ import tomas.gonzalez.ConversorPdfToEpub.domain.model.HeuristicOptions;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.ImportOptions;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.PageSection;
 import tomas.gonzalez.ConversorPdfToEpub.infrastructure.epub.EpubBuilder;
+import tomas.gonzalez.ConversorPdfToEpub.infrastructure.importer.*;
 import tomas.gonzalez.ConversorPdfToEpub.infrastructure.ocr.OcrService;
 import tomas.gonzalez.ConversorPdfToEpub.infrastructure.pdf.PdfImportService;
 
@@ -15,6 +16,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -29,6 +31,20 @@ public class ConversionPipelineService {
     private final EpubBuilder epubBuilder                   = new EpubBuilder();
     private final OcrService ocrService                     = new OcrService();
     private final HeuristicProcessor heuristicProcessor     = new HeuristicProcessor();
+
+    /** Importadores de formatos no-PDF registrados, en orden de prioridad. */
+    private final List<DocumentImporter> documentImporters = List.of(
+            new HtmlImporter(),
+            new MarkdownImporter(),
+            new DocxImporter(),
+            new OdtImporter(),
+            new TxtImporter()
+    );
+
+    /** Extensiones de archivo soportadas además de PDF. */
+    public static final Set<String> SUPPORTED_EXTENSIONS = Set.of(
+            "pdf", "html", "htm", "xhtml", "md", "markdown", "docx", "odt", "ott", "txt", "text"
+    );
 
     /**
      * Pipeline completo con opciones por defecto (sin OCR, con detección de enc./pie).
@@ -183,6 +199,51 @@ public class ConversionPipelineService {
 
     /** Indica si la instalación del sistema expone un Tesseract usable. */
     public boolean isOcrAvailable() { return ocrService.isTesseractAvailable(); }
+
+    // ── Formatos no-PDF ───────────────────────────────────────────────────────
+
+    /**
+     * Devuelve la extensión del fichero en minúsculas (sin punto).
+     */
+    public static String fileExtension(File file) {
+        String name = file.getName();
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 ? name.substring(dot + 1).toLowerCase() : "";
+    }
+
+    /**
+     * Indica si el fichero tiene una extensión soportada por los importadores
+     * de formatos no-PDF.
+     */
+    public boolean isNonPdfFormat(File file) {
+        String ext = fileExtension(file);
+        return !ext.equals("pdf") && documentImporters.stream().anyMatch(i -> i.supports(ext));
+    }
+
+    /**
+     * Importa un documento no-PDF (HTML, Markdown, DOCX, ODT, TXT) y devuelve
+     * el {@link BookProject} con capítulos y bloques de contenido.
+     *
+     * @throws IOException si el formato no está soportado o el fichero es inválido
+     */
+    public BookProject importDocument(File file, Consumer<String> log) throws IOException {
+        String ext = fileExtension(file);
+        for (DocumentImporter importer : documentImporters) {
+            if (importer.supports(ext)) {
+                log(log, "═══════════════════════════════════════");
+                log(log, " Importación de documento (" + ext.toUpperCase() + ")");
+                log(log, "═══════════════════════════════════════");
+                BookProject project = importer.importDocument(file, log);
+                log(log, "───────────────────────────────────────");
+                log(log, " Importación completada. " + project.getChapters().size()
+                        + " capítulo(s), " + project.getTotalBlocks() + " bloque(s).");
+                log(log, "───────────────────────────────────────");
+                return project;
+            }
+        }
+        throw new IOException("Formato no soportado: " + file.getName()
+                + " (extensión: " + ext + ")");
+    }
 
     OcrDecision evaluateOcrNeed(List<String> pages) {
         if (pages == null || pages.isEmpty()) {

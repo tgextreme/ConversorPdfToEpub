@@ -259,7 +259,16 @@ public class MergeDocumentsDialog extends JDialog {
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Añadir documentos PDF/EPUB");
         chooser.setMultiSelectionEnabled(true);
-        chooser.setFileFilter(new FileNameExtensionFilter("Documentos PDF/EPUB (*.pdf, *.epub)", "pdf", "epub"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("Archivos PDF (*.pdf)", "pdf"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("Documentos HTML (*.html, *.htm, *.xhtml)", "html", "htm", "xhtml"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("Markdown (*.md)", "md", "markdown"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("Word (*.docx)", "docx"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("OpenDocument (*.odt, *.ott)", "odt", "ott"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("Texto plano (*.txt)", "txt"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter("EPUB (*.epub)", "epub"));
+        chooser.setFileFilter(new FileNameExtensionFilter(
+                "Todos los formatos soportados",
+                "pdf", "html", "htm", "xhtml", "md", "markdown", "docx", "odt", "ott", "txt", "epub"));
         if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
         for (File f : chooser.getSelectedFiles()) {
             if (!containsFile(f)) listModel.addElement(f);

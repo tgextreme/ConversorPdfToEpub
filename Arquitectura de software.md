@@ -1202,3 +1202,592 @@ figure img { max-width:100%; height:auto; }
 
 **Tests:** 96 pasando, 0 fallos, BUILD SUCCESS.
 
+---
+
+## 21. Ampliación: EPUB Audio Suite
+
+Esta sección documenta la evolución del programa desde un conversor PDF→EPUB hacia una **plataforma de procesamiento de EPUB con salida de audio**, equivalente en funcionalidad a lo que herramientas como Balabolka hacen con documentos de texto.
+
+### 21.1. Objetivo de la ampliación
+
+Pasar de:
+
+**EPUB Merger** → unir varios EPUB en uno
+
+a:
+
+**EPUB Audio Suite**
+→ unir EPUB
+→ extraer y limpiar texto
+→ segmentar por reglas
+→ convertir a voz
+→ exportar audio por capítulos o bloques
+→ generar audioapuntes
+→ procesar por lotes
+→ reutilizar perfiles de voz y reglas
+
+---
+
+### 21.2. Estilo arquitectónico recomendado
+
+**Monolito modular de escritorio** con patrón **Hexagonal + pipeline de procesamiento + motor de trabajos**.
+
+- **UI** separada del núcleo
+- **Casos de uso** claros por función
+- **Adaptadores** para EPUB, TTS, FFmpeg, almacenamiento, exportación
+- **Pipeline**: `EPUB → Texto normalizado → Segmentos → Audio → Paquete final`
+
+---
+
+### 21.3. Vista general de módulos
+
+```text
+[UI Escritorio]
+   |
+   v
+[Application Layer / Use Cases]
+   |
+   +--> [Project Management]
+   +--> [EPUB Processing]
+   +--> [Text Processing]
+   +--> [Segmentation Engine]
+   +--> [TTS Orchestrator]
+   +--> [Audio Post-Processing]
+   +--> [Batch Jobs / Queue]
+   +--> [Export / Packaging]
+   +--> [Profiles / Settings / Dictionaries]
+   |
+   v
+[Domain Model]
+   |
+   v
+[Infrastructure Adapters]
+   +--> EPUB parser
+   +--> SQLite/H2
+   +--> Local TTS engines
+   +--> Cloud TTS engines
+   +--> FFmpeg
+   +--> File system
+   +--> Logging
+```
+
+---
+
+### 21.4. Nuevas entidades del dominio
+
+#### `TextSegment`
+
+Unidad mínima procesable de texto.
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | String | Identificador único |
+| `projectId` | String | Proyecto al que pertenece |
+| `orderIndex` | int | Posición en la secuencia |
+| `chapterId` | String | Capítulo de origen |
+| `title` | String | Título del segmento |
+| `content` | String | Texto del segmento |
+| `charCount` | int | Número de caracteres |
+| `estimatedDuration` | double | Duración estimada en segundos |
+| `startMarker` | String | Marca de inicio en el texto original |
+| `endMarker` | String | Marca de fin en el texto original |
+| `type` | enum | `CHAPTER`, `PARAGRAPH`, `MANUAL`, `AUDIO_NOTE` |
+
+#### `VoiceProfile`
+
+Configuración de síntesis de voz reutilizable.
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `engineType` | String | Motor TTS (SAPI, Edge, OpenAI, etc.) |
+| `voiceId` | String | Identificador de la voz |
+| `language` | String | Idioma (es-ES, en-US, etc.) |
+| `rate` | float | Velocidad (0.5–2.0) |
+| `pitch` | float | Tono |
+| `volume` | float | Volumen |
+| `style` | String | Estilo de narración (neutral, académico, etc.) |
+| `pronunciationDictionaryId` | String | Diccionario de pronunciación asociado |
+| `pauseRules` | Map | Reglas de pausa por símbolo |
+| `ssmlEnabled` | boolean | Si admite SSML |
+
+#### `SegmentationProfile`
+
+Cómo se divide el texto.
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `splitMode` | enum | Modo principal de división |
+| `maxChars` | int | Límite máximo de caracteres por segmento |
+| `maxWords` | int | Límite máximo de palabras |
+| `splitByChapter` | boolean | Dividir por capítulo |
+| `splitByHeading` | boolean | Dividir por heading |
+| `splitByParagraph` | boolean | Dividir por párrafo |
+| `mergeShortSegments` | boolean | Fusionar segmentos demasiado cortos |
+| `preserveDialogues` | boolean | No cortar dentro de diálogos |
+| `targetDurationSeconds` | int | Duración objetivo en segundos |
+
+#### `AudioProfile`
+
+Cómo se genera la salida de audio.
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `format` | enum | `MP3`, `OGG`, `WAV`, `M4B` |
+| `bitrate` | int | Kbps |
+| `sampleRate` | int | Hz |
+| `channels` | int | 1 = mono, 2 = estéreo |
+| `normalizeLoudness` | boolean | Normalización de volumen |
+| `trimSilence` | boolean | Recortar silencios |
+| `insertIntroSilence` | int | ms de silencio al inicio |
+| `insertOutroSilence` | int | ms de silencio al final |
+
+#### `PronunciationDictionary`
+
+Sustituciones y reglas de pronunciación.
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `entries` | Map<String,String> | Sustituciones simples |
+| `regexRules` | List | Reglas con expresión regular |
+| `homographRules` | List | Reglas para homógrafos |
+| `locale` | String | Idioma al que aplica |
+
+---
+
+### 21.5. Nuevos casos de uso
+
+```text
+ImportEpubUseCase
+MergeEpubsUseCase
+ExtractTextUseCase
+NormalizeTextUseCase
+PreviewPronunciationUseCase
+SplitTextUseCase
+GenerateAudioUseCase
+GenerateAudioNotesUseCase
+JoinAudioSegmentsUseCase
+ExportAudiobookUseCase
+ProcessBatchUseCase
+SaveProfileUseCase
+RetryFailedJobUseCase
+```
+
+---
+
+### 21.6. Motor de segmentación
+
+Es el núcleo de la división de texto para audio.
+
+#### Modos de segmentación
+
+| Modo | Descripción |
+|---|---|
+| Libro completo | Un único segmento con todo el texto |
+| Por capítulo | Un segmento por capítulo del TOC |
+| Por heading | División en cada subtítulo detectado |
+| Por párrafo | Un segmento por párrafo |
+| Por N caracteres | Bloques de máximo N caracteres |
+| Por N palabras | Bloques de máximo N palabras |
+| Por duración estimada | Segmentos de duración objetivo |
+| Manual | El usuario define los cortes |
+| Híbrido | Primero por capítulo, luego por límite de caracteres |
+
+#### Reglas de corte
+
+- No cortar dentro de un diálogo si es evitable.
+- Priorizar final de oración: `.` `?` `!` `;` salto de párrafo.
+- Si se supera el límite sin separador fuerte, buscar coma.
+- Si no existe, cortar por palabra.
+- Fusionar segmentos que queden por debajo del mínimo configurable.
+
+#### Clases
+
+| Clase | Descripción |
+|---|---|
+| `SegmentationEngine` | Orquestador principal |
+| `SegmentationStrategy` | Interfaz común |
+| `ByChapterStrategy` | División por capítulo |
+| `ByCharacterCountStrategy` | División por límite de caracteres |
+| `ByEstimatedDurationStrategy` | División por duración estimada |
+| `HybridSegmentationStrategy` | Estrategia combinada |
+| `SegmentBoundaryResolver` | Resolve el punto exacto de corte |
+
+---
+
+### 21.7. Orquestador TTS
+
+Abstrae cualquier motor de síntesis de voz.
+
+#### Interfaz central
+
+```text
+TtsEngine
+ + synthesize(segment, voiceProfile, outputSpec) -> AudioArtifact
+ + preview(text, voiceProfile) -> AudioStream
+ + listVoices() -> List<VoiceDescriptor>
+ + supports(feature) -> boolean
+```
+
+#### Implementaciones previstas
+
+| Clase | Motor |
+|---|---|
+| `WindowsSapiTtsEngine` | SAPI local de Windows |
+| `EdgeTtsEngine` | Edge TTS (Microsoft online) |
+| `OpenAiTtsEngine` | OpenAI TTS API |
+| `AzureTtsEngine` | Azure Cognitive Services |
+| `GoogleTtsEngine` | Google Cloud TTS |
+| `OfflinePiperTtsEngine` | Piper TTS (offline, local) |
+| `FallbackCompositeTtsEngine` | Fallback automático entre motores |
+
+#### Capability Matrix
+
+Cada motor declara sus capacidades para degradación funcional elegante:
+
+| Capacidad | Descripción |
+|---|---|
+| `pitch` | Soporte de ajuste de tono |
+| `rate` | Soporte de velocidad variable |
+| `ssml` | Soporte de SSML |
+| `phonemes` | Soporte de fonemas personalizados |
+| `chapterMarkers` | Soporte de marcadores de capítulo |
+| `streaming` | Soporte de streaming de audio |
+| `batch` | Soporte de síntesis por lotes |
+
+---
+
+### 21.8. Subsistema de audioapuntes
+
+Transforma texto académico o técnico en audio fragmentado y fácil de estudiar.
+
+#### Modos de audioapuntes
+
+| Modo | Descripción |
+|---|---|
+| Lectura continua | Lee el contenido tal cual |
+| Apuntes segmentados | Convierte cada sección en una pista separada |
+| Pregunta–respuesta | Detecta patrones de definición/concepto/pregunta y los formatea didácticamente |
+| Repaso espaciado | Genera audios cortos por conceptos clave |
+| Tarjetas sonoras | Cada bloque exportado como unidad independiente |
+
+#### Componentes
+
+| Clase | Descripción |
+|---|---|
+| `StudyModeService` | Orquesta el modo de estudio seleccionado |
+| `ConceptExtractor` | Detecta definiciones, conceptos clave y listas |
+| `QuestionAnswerFormatter` | Formatea pares pregunta-respuesta para audio |
+| `RevisionPackBuilder` | Construye paquetes de repaso |
+| `PlaylistGenerator` | Genera playlists M3U/JSON |
+
+#### Salidas
+
+- Carpeta con audios numerados
+- Índice CSV/JSON
+- Playlist M3U
+- Audio único unido
+- Capítulo por tema
+
+---
+
+### 21.9. Postprocesado de audio
+
+Módulo posterior a la síntesis TTS.
+
+#### Funciones
+
+- Normalización de volumen (LUFS)
+- Conversión de formato (MP3, OGG, WAV, M4B)
+- Inserción de silencios entre pistas
+- Fade in/out opcional
+- Renombrado y ordenación
+- Unión de fragmentos
+- Metadatos ID3/Vorbis
+- Incrustación de portada
+- Capítulos embebidos (M4B)
+
+#### Adaptador principal
+
+`FfmpegAudioAdapter` — encapsula todas las llamadas a FFmpeg detrás de un servicio limpio. No se reparten llamadas por el resto de la aplicación.
+
+---
+
+### 21.10. Contratos de las interfaces nuevas
+
+#### Normalización de texto
+
+```text
+TextNormalizer
+ + normalize(rawText, normalizationProfile) -> NormalizedText
+```
+
+#### Pronunciación
+
+```text
+PronunciationService
+ + apply(text, dictionaryProfile) -> String
+ + validateRules(profile) -> ValidationResult
+```
+
+#### Segmentación
+
+```text
+SegmentationService
+ + split(text, segmentationProfile, toc) -> List<TextSegment>
+```
+
+#### TTS
+
+```text
+TtsService
+ + preview(text, voiceProfile) -> PreviewHandle
+ + synthesize(segment, voiceProfile, audioProfile) -> AudioArtifact
+```
+
+#### Ensamblado de audio final
+
+```text
+AudioAssembler
+ + join(artifacts, joinProfile) -> AudioArtifact
+ + tag(artifact, metadata) -> AudioArtifact
+ + generateChapters(artifact, chapterMap) -> AudioArtifact
+```
+
+---
+
+### 21.11. Motor de trabajos (Job Queue)
+
+El procesamiento de audio no puede hacerse desde el hilo de UI.
+
+#### Clases
+
+| Clase | Descripción |
+|---|---|
+| `JobManager` | Gestiona el ciclo de vida de todos los jobs |
+| `JobQueue` | Cola de trabajos pendientes |
+| `WorkerPool` | Pool de hilos para ejecución |
+| `JobProgressTracker` | Seguimiento de progreso por job y por segmento |
+| `RetryPolicy` | Política de reintentos por tipo de error |
+| `CancellationToken` | Cancelación cooperativa |
+
+#### Tipos de job
+
+| Job | Descripción |
+|---|---|
+| `ExtractTextJob` | Extrae texto de EPUB/PDF |
+| `NormalizeTextJob` | Normaliza y aplica diccionario |
+| `SegmentTextJob` | Segmenta el texto |
+| `SynthesizeSegmentJob` | Sintetiza un segmento con TTS |
+| `MergeAudioJob` | Une fragmentos de audio |
+| `ExportPackageJob` | Empaqueta y exporta el resultado final |
+
+#### Ventajas
+
+- Procesamiento por lotes sin bloqueo de UI
+- Pausa y reanudación
+- Cancelación real en cualquier momento
+- Reintento automático por fallo de red o TTS
+- Progreso granular por archivo y por segmento
+
+---
+
+### 21.12. Pipeline de procesamiento completo (con audio)
+
+```text
+1.  Importar EPUB(s)
+2.  Unir EPUB(s) si procede
+3.  Extraer metadatos y TOC
+4.  Extraer texto
+5.  Normalizar texto
+6.  Aplicar diccionario / reglas de pronunciación
+7.  Segmentar
+8.  Previsualizar 1 o varios segmentos
+9.  Procesar TTS (por SynthesizeSegmentJob)
+10. Postprocesar audio (FFmpeg)
+11. Unir o empaquetar
+12. Exportar
+13. Guardar proyecto + logs + manifiesto
+```
+
+---
+
+### 21.13. Persistencia extendida
+
+#### Recomendación
+
+**SQLite** para estado del proyecto + sistema de ficheros para artefactos pesados.
+
+#### Qué guardar en base de datos
+
+- Proyectos, segmentos, perfiles, diccionarios
+- Jobs, historial, logs resumidos, manifiestos de exportación
+
+#### Qué guardar en disco
+
+- EPUB originales y unido
+- Texto bruto y normalizado
+- Audios intermedios y finales
+- Portadas, caché TTS
+
+#### Estructura de carpetas del proyecto
+
+```text
+/projects
+  /project-001
+    /sources
+    /merged
+    /text
+      raw.txt
+      normalized.txt
+    /segments
+      segments.json
+    /audio-temp
+    /audio-final
+    /exports
+    /logs
+    manifest.json
+```
+
+---
+
+### 21.14. Perfiles de usuario reutilizables
+
+#### VoiceProfile (ejemplos)
+
+- Narración neutra
+- Voz académica
+- Voz rápida para repaso
+
+#### SegmentationProfile (ejemplos)
+
+- Audiolibro largo
+- Apuntes cortos
+- Pistas de 2–4 minutos
+- Máximo 1.500 caracteres
+
+#### AudioProfile (ejemplos)
+
+- MP3 móvil
+- OGG ligero
+- WAV máster
+- M4B audiolibro
+
+#### PronunciationProfile (ejemplos)
+
+- Términos técnicos
+- Nombres propios
+- Anglicismos
+- Siglas
+
+---
+
+### 21.15. Paquetes Java para el módulo de audio
+
+```text
+com.tomas.epubaudio
+ ├── app
+ │    ├── usecase
+ │    ├── service
+ │    └── dto
+ ├── domain
+ │    ├── model
+ │    ├── repository
+ │    ├── rule
+ │    └── event
+ ├── infrastructure
+ │    ├── epub
+ │    ├── tts
+ │    ├── audio
+ │    ├── persistence
+ │    ├── filesystem
+ │    └── logging
+ ├── ui
+ │    ├── main
+ │    ├── project
+ │    ├── editor
+ │    ├── segmentation
+ │    ├── voice
+ │    ├── batch
+ │    └── settings
+ └── shared
+      ├── util
+      ├── concurrency
+      └── config
+```
+
+---
+
+### 21.16. Pantallas nuevas en la UI
+
+| Nº | Pantalla | Descripción |
+|---|---|---|
+| 1 | Biblioteca de proyectos | Inicio con lista de proyectos |
+| 2 | Importar / Unir EPUB | Selección y unión de archivos |
+| 3 | Editor de texto extraído | Texto normalizado editable |
+| 4 | Segmentación | Panel de configuración y previsualización de segmentos |
+| 5 | Configuración de voz | Selección de motor, voz y parámetros |
+| 6 | Audioapuntes | Configuración del modo de estudio |
+| 7 | Procesamiento por lotes | Gestión de cola de trabajos |
+| 8 | Exportación | Opciones de formato y destino |
+| 9 | Logs / Diagnóstico | Consola de actividad extendida |
+| 10 | Preferencias avanzadas | Perfiles, diccionarios, motores |
+
+---
+
+### 21.17. Riesgos técnicos y soluciones
+
+| Riesgo | Solución |
+|---|---|
+| Textos demasiado largos | Segmentación obligatoria, caché por bloques, reanudación por segmento |
+| Calidad irregular de pronunciación | Diccionarios, previsualización por fragmento, motor alternativo por capítulo |
+| EPUB mal formados | Parser tolerante, extractor HTML fallback, validación previa |
+| Motores TTS con capacidades distintas | Capability Matrix, degradación funcional elegante |
+| UI bloqueada durante síntesis | Jobs asíncronos, eventos de progreso, cancelación real |
+
+---
+
+### 21.18. Hoja de implementación por fases
+
+#### Fase 1 — Base de audio (partiendo del MVP PDF→EPUB ya funcional)
+
+- Importar y unir EPUB
+- Extraer y normalizar texto
+- Segmentación por capítulo y por N caracteres
+- Motor TTS local (Windows SAPI)
+- Exportar MP3/WAV
+- Cola de trabajos básica
+
+#### Fase 2 — Nivel serio
+
+- Diccionarios de pronunciación con soporte regex
+- Perfiles reutilizables (voz, segmentación, audio)
+- Procesamiento por lotes
+- Unión de fragmentos con FFmpeg
+- Metadatos ID3
+- Logs de actividad
+
+#### Fase 3 — Nivel pro
+
+- Motores TTS cloud (Edge, OpenAI, Azure, Google)
+- Capítulos embebidos en M4B
+- Modo CLI / headless
+- Audioapuntes (modos pregunta-respuesta y tarjetas sonoras)
+- Caché inteligente de síntesis
+- Comparador de voces
+- Piper TTS offline
+
+---
+
+### 21.19. Principio de diseño central
+
+> No diseñes "unidor de EPUB con botón de voz"; diseña un **motor de transformación EPUB → audio** con módulos intercambiables.
+
+Eso permite crecer hacia:
+
+- PDF → audio
+- DOCX → audio
+- Apuntes → audio
+- Audiolibros por capítulos
+- Podcasts automáticos
+- Resúmenes leídos
+

@@ -10,6 +10,7 @@ import tomas.gonzalez.ConversorPdfToEpub.domain.model.ContentBlock;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.HeaderFooterPattern;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.ImportOptions;
 import tomas.gonzalez.ConversorPdfToEpub.ui.panel.*;
+import tomas.gonzalez.ConversorPdfToEpub.ui.panel.AudioExportPanel;
 
 import javax.swing.*;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -52,6 +53,7 @@ public class MainFrame extends JFrame {
     private final BookTreePanel     treePanel          = new BookTreePanel();
     private final PreviewPanel      previewPanel       = new PreviewPanel();
     private final MetadataPanel     metadataPanel      = new MetadataPanel();
+    private final AudioExportPanel  audioExportPanel   = new AudioExportPanel();
     private final HeaderFooterPanel headerFooterPanel  =
             new HeaderFooterPanel(pipeline.getHeaderFooterAnalyzer());
     private final LogPanel          logPanel           = new LogPanel();
@@ -66,7 +68,7 @@ public class MainFrame extends JFrame {
     private final JProgressBar progressBar = new JProgressBar();
 
     // ── Botones del toolbar ───────────────────────────────────────────────────
-    private final JButton openBtn    = toolButton("Abrir PDF",     "📂");
+    private final JButton openBtn    = toolButton("Abrir doc.",    "📂");
     private final JButton folderBtn  = toolButton("Procesar carpeta", "🗂");
     private final JButton mergeBtn   = toolButton("Unir docs", "🧩");
     private final JButton analyzeBtn = toolButton("Re-analizar",   "🔄");
@@ -95,9 +97,9 @@ public class MainFrame extends JFrame {
     }
 
     private JSplitPane buildCenter() {
-        // Solo 2 pestañas en el panel derecho
         rightTabs.addTab("Vista previa", previewPanel);
         rightTabs.addTab("Metadatos",    metadataPanel);
+        rightTabs.addTab("🔊 Audio",     audioExportPanel);
 
         treePanel.setOnChapterSelected(chapter -> {
             rightTabs.setSelectedComponent(previewPanel);
@@ -129,7 +131,7 @@ public class MainFrame extends JFrame {
         JMenu fileMenu = new JMenu("Archivo");
         fileMenu.setMnemonic(KeyEvent.VK_A);
 
-        JMenuItem openItem = new JMenuItem("Abrir PDF…");
+        JMenuItem openItem = new JMenuItem("Abrir documento…");
         openItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_O, KeyEvent.CTRL_DOWN_MASK));
         openItem.addActionListener(e -> openPdf());
 
@@ -238,52 +240,96 @@ public class MainFrame extends JFrame {
 
     private void openPdf() {
         JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Abrir archivo PDF");
-        chooser.setFileFilter(new FileNameExtensionFilter("Archivos PDF (*.pdf)", "pdf"));
+        chooser.setDialogTitle("Abrir documento");
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "Archivos PDF (*.pdf)", "pdf"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "Documentos HTML (*.html, *.htm, *.xhtml)", "html", "htm", "xhtml"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "Markdown (*.md, *.markdown)", "md", "markdown"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "Microsoft Word (*.docx)", "docx"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "OpenDocument Text (*.odt, *.ott)", "odt", "ott"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "Texto plano (*.txt)", "txt"));
+        chooser.addChoosableFileFilter(new FileNameExtensionFilter(
+                "Todos los formatos soportados",
+                "pdf", "html", "htm", "xhtml", "md", "markdown", "docx", "odt", "ott", "txt"));
+        chooser.setFileFilter(chooser.getChoosableFileFilters()[chooser.getChoosableFileFilters().length - 1]);
         if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
 
-        File pdfFile = chooser.getSelectedFile();
+        File docFile = chooser.getSelectedFile();
+        openDocumentFile(docFile);
+    }
 
-        // Mostrar diálogo de opciones antes de procesar
-        ImportOptions options = new ImportOptionsDialog(this, pdfFile, pipeline.isOcrAvailable()).showAndGet();
-        if (options == null) return;  // usuario canceló
+    /**
+     * Abre un documento (PDF u otro formato soportado) mostrando el diálogo de opciones
+     * solo cuando corresponde (PDF), y enrutando al importador adecuado.
+     */
+    private void openDocumentFile(File docFile) {
+        boolean isPdf = ConversionPipelineService.fileExtension(docFile).equals("pdf");
 
-        setStatus("Procesando " + pdfFile.getName() + "…", true);
-        logPanel.log("Abriendo: " + pdfFile.getAbsolutePath());
-        if (options.isUseOcr())
-            logPanel.log("OCR activado — idioma: " + options.getOcrLanguage());
+        if (isPdf) {
+            ImportOptions options = new ImportOptionsDialog(this, docFile, pipeline.isOcrAvailable()).showAndGet();
+            if (options == null) return;
 
-        new SwingWorker<BookProject, String>() {
-            @Override
-            protected BookProject doInBackground() throws Exception {
-                return pipeline.importAndAnalyze(pdfFile, options, this::publish);
-            }
+            setStatus("Procesando " + docFile.getName() + "…", true);
+            logPanel.log("Abriendo PDF: " + docFile.getAbsolutePath());
+            if (options.isUseOcr())
+                logPanel.log("OCR activado — idioma: " + options.getOcrLanguage());
 
-            @Override
-            protected void process(List<String> chunks) {
-                chunks.forEach(logPanel::log);
-            }
-
-            @Override
-            protected void done() {
-                try {
-                    currentProject = get();
-                    treePanel         .loadProject(currentProject);
-                    metadataPanel     .loadProject(currentProject);
-                    headerFooterPanel .loadProject(currentProject);
-                    previewPanel      .clear();
-                    int caps = currentProject.getChapters().size();
-                    setStatus("Listo — " + caps + " capítulo(s) detectado(s)", false);
-                    logPanel.log("Proyecto listo. Capítulos: " + caps
-                            + "  |  Bloques: " + currentProject.getTotalBlocks());
-                    recentFiles.addRecentFile(pdfFile);
-                    refreshRecentMenu();
-                    updateButtonStates();
-                } catch (InterruptedException | ExecutionException ex) {
-                    handleError("Error al procesar el PDF", ex);
+            new SwingWorker<BookProject, String>() {
+                @Override protected BookProject doInBackground() throws Exception {
+                    return pipeline.importAndAnalyze(docFile, options, this::publish);
                 }
-            }
-        }.execute();
+                @Override protected void process(List<String> chunks) { chunks.forEach(logPanel::log); }
+                @Override protected void done() {
+                    try {
+                        currentProject = get();
+                        loadProjectIntoUI(currentProject);
+                        recentFiles.addRecentFile(docFile);
+                        refreshRecentMenu();
+                    } catch (InterruptedException | ExecutionException ex) {
+                        handleError("Error al procesar el PDF", ex);
+                    }
+                }
+            }.execute();
+        } else {
+            setStatus("Procesando " + docFile.getName() + "…", true);
+            logPanel.log("Abriendo documento: " + docFile.getAbsolutePath());
+
+            new SwingWorker<BookProject, String>() {
+                @Override protected BookProject doInBackground() throws Exception {
+                    return pipeline.importDocument(docFile, this::publish);
+                }
+                @Override protected void process(List<String> chunks) { chunks.forEach(logPanel::log); }
+                @Override protected void done() {
+                    try {
+                        currentProject = get();
+                        loadProjectIntoUI(currentProject);
+                        recentFiles.addRecentFile(docFile);
+                        refreshRecentMenu();
+                    } catch (InterruptedException | ExecutionException ex) {
+                        handleError("Error al importar el documento", ex);
+                    }
+                }
+            }.execute();
+        }
+    }
+
+    /** Carga un proyecto en todos los paneles de la UI y actualiza el estado. */
+    private void loadProjectIntoUI(BookProject project) {
+        treePanel         .loadProject(project);
+        metadataPanel     .loadProject(project);
+        headerFooterPanel .loadProject(project);
+        audioExportPanel  .setProject(project);
+        previewPanel      .clear();
+        int caps = project.getChapters().size();
+        setStatus("Listo — " + caps + " capítulo(s) detectado(s)", false);
+        logPanel.log("Proyecto listo. Capítulos: " + caps
+                + "  |  Bloques: " + project.getTotalBlocks());
+        updateButtonStates();
     }
 
     private void showFolderProcessPopup() {
@@ -542,6 +588,7 @@ public class MainFrame extends JFrame {
                 try {
                     get();
                     treePanel.loadProject(currentProject);
+                    audioExportPanel.setProject(currentProject);
                     previewPanel.clear();
                     setStatus("Re-análisis — "
                             + currentProject.getChapters().size() + " capítulo(s)", false);
@@ -571,8 +618,13 @@ public class MainFrame extends JFrame {
         }
     }
 
-    /** Abre directamente un PDF sin mostrar el selector de archivo. */
+    /** Abre directamente un fichero reciente sin mostrar el selector de archivo. */
     private void openPdfFile(File pdfFile) {
+        openDocumentFile(pdfFile);
+    }
+
+    @SuppressWarnings("unused") // kept for binary compatibility — use openDocumentFile instead
+    private void openPdfFileOld(File pdfFile) {
         ImportOptions options = new ImportOptionsDialog(this, pdfFile, pipeline.isOcrAvailable()).showAndGet();
         if (options == null) return;
 
@@ -719,6 +771,7 @@ public class MainFrame extends JFrame {
                 try {
                     get();
                     treePanel.loadProject(currentProject);
+                    audioExportPanel.setProject(currentProject);
                     previewPanel.clear();
                     setStatus("Re-análisis completado — "
                             + currentProject.getChapters().size() + " capítulo(s)", false);
@@ -774,10 +827,13 @@ public class MainFrame extends JFrame {
             try {
                 Files.createDirectories(outputPath.getParent());
                 BookProject project;
-                if (filePath.getFileName().toString().toLowerCase().endsWith(".epub")) {
+                String ext2 = ConversionPipelineService.fileExtension(filePath.toFile());
+                if (ext2.equals("epub")) {
                     // Misma lógica que "Unir documentos"
                     project = importEpubProject(filePath.toFile(),
                             options.isAutoDetectHeaderFooter(), options.isRemoveIndexPages(), log);
+                } else if (pipeline.isNonPdfFormat(filePath.toFile())) {
+                    project = pipeline.importDocument(filePath.toFile(), log);
                 } else {
                     project = pipeline.importAndAnalyze(filePath.toFile(), options, log);
                 }
@@ -807,6 +863,8 @@ public class MainFrame extends JFrame {
                             case PDF_ONLY     -> name.endsWith(".pdf");
                             case EPUB_ONLY    -> name.endsWith(".epub");
                             case PDF_AND_EPUB -> name.endsWith(".pdf") || name.endsWith(".epub");
+                            case ALL_FORMATS  -> ConversionPipelineService.SUPPORTED_EXTENSIONS
+                                    .stream().anyMatch(ext -> name.endsWith("." + ext));
                         };
                     })
                     .sorted(Comparator.naturalOrder())
@@ -866,6 +924,10 @@ public class MainFrame extends JFrame {
             } else if (lower.endsWith(".epub")) {
                 log.accept("Procesando EPUB: " + file.getName());
                 projects.add(importEpubProject(file, options.autoDetectHeaderFooter(), options.removeIndexPages(), log));
+                processed++;
+            } else if (pipeline.isNonPdfFormat(file)) {
+                log.accept("Procesando documento (" + ConversionPipelineService.fileExtension(file).toUpperCase() + "): " + file.getName());
+                projects.add(pipeline.importDocument(file, log));
                 processed++;
             } else {
                 log.accept("Omitido (formato no soportado): " + file.getName());
@@ -1005,7 +1067,8 @@ public class MainFrame extends JFrame {
     }
 
     private enum FolderFileType {
-        PDF_ONLY("PDF"), EPUB_ONLY("EPUB"), PDF_AND_EPUB("PDF y EPUB");
+        PDF_ONLY("PDF"), EPUB_ONLY("EPUB"), PDF_AND_EPUB("PDF y EPUB"),
+        ALL_FORMATS("todos los formatos");
         private final String lbl;
         FolderFileType(String lbl) { this.lbl = lbl; }
         String label() { return lbl; }
