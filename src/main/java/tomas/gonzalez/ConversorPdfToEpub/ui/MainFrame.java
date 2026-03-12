@@ -23,8 +23,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -45,6 +48,9 @@ import java.util.zip.ZipFile;
  * El panel Enc./Pies se abre como ventana flotante no-modal.
  */
 public class MainFrame extends JFrame {
+
+    private static final Pattern NOISE_SEPARATOR_LINE = Pattern.compile("^\\s*[_\\-—=~.]{6,}\\s*$");
+    private static final Pattern NOISE_TABLE_RULER_LINE = Pattern.compile("^\\s*[+|¦:;_\\-=~.]{8,}\\s*$");
 
     // ── Servicios ─────────────────────────────────────────────────────────────
     private final ConversionPipelineService pipeline = new ConversionPipelineService();    private final RecentFilesManager recentFiles = new RecentFilesManager();    private BookProject currentProject;
@@ -361,6 +367,10 @@ public class MainFrame extends JFrame {
         ImportOptions options = new ImportOptionsDialog(this, inputFolder, pipeline.isOcrAvailable()).showAndGet();
         if (options == null) return;
 
+        ExportCleanupChoice cleanupChoice = askExportCleanupChoice();
+        if (cleanupChoice == ExportCleanupChoice.CANCEL) return;
+        final boolean cleanNoise = cleanupChoice == ExportCleanupChoice.CLEAN_NOISE;
+
         Object[] modeOptions = {"Un EPUB por archivo", "Unir todo en un EPUB", "Cancelar"};
         int mode = JOptionPane.showOptionDialog(
                 this,
@@ -410,12 +420,15 @@ public class MainFrame extends JFrame {
         if (options.isUseOcr()) {
             logPanel.log("OCR activado — idioma: " + options.getOcrLanguage());
         }
+        if (cleanNoise) {
+            logPanel.log("Limpieza previa activada: se eliminarán tablas detectadas y líneas de separadores (____, ----, ====).");
+        }
 
         if (mergeIntoSingle) {
             new SwingWorker<MergeResult, String>() {
                 @Override
                 protected MergeResult doInBackground() throws Exception {
-                    return processFolderAsSingleEpub(inputFolder.toPath(), options, fileType, singleOutputFile, msg -> publish(msg));
+                    return processFolderAsSingleEpub(inputFolder.toPath(), options, fileType, singleOutputFile, cleanNoise, msg -> publish(msg));
                 }
 
                 @Override
@@ -450,7 +463,7 @@ public class MainFrame extends JFrame {
         new SwingWorker<BatchProcessResult, String>() {
             @Override
             protected BatchProcessResult doInBackground() throws Exception {
-                return processFolderRecursively(inputFolder.toPath(), outputFolder.toPath(), options, fileType, msg -> publish(msg));
+                return processFolderRecursively(inputFolder.toPath(), outputFolder.toPath(), options, fileType, cleanNoise, msg -> publish(msg));
             }
 
             @Override
@@ -495,6 +508,7 @@ public class MainFrame extends JFrame {
                                                   ImportOptions options,
                                                   FolderFileType fileType,
                                                   File outputFile,
+                                                  boolean cleanNoise,
                                                   java.util.function.Consumer<String> log) throws IOException {
         List<Path> files = collectFiles(inputFolder, fileType);
         if (files.isEmpty()) {
@@ -511,7 +525,7 @@ public class MainFrame extends JFrame {
                 options.getOcrLanguage());
 
         log.accept("Archivos encontrados " + fileType.label() + ": " + selected.size());
-        return mergeDocumentsIntoSingleEpub(selected, mergeOptions, outputFile, log);
+        return mergeDocumentsIntoSingleEpub(selected, mergeOptions, outputFile, cleanNoise, log);
     }
 
     private void mergeDocuments() {
@@ -539,14 +553,21 @@ public class MainFrame extends JFrame {
                 req.useOcrForPdf(),
                 req.ocrLanguage());
 
+        ExportCleanupChoice cleanupChoice = askExportCleanupChoice();
+        if (cleanupChoice == ExportCleanupChoice.CANCEL) return;
+        final boolean cleanNoise = cleanupChoice == ExportCleanupChoice.CLEAN_NOISE;
+
         final File finalOutputFile = outputFile;
         setStatus("Uniendo documentos…", true);
         logPanel.log("Unión de documentos iniciada (" + selected.size() + " archivos).");
+        if (cleanNoise) {
+            logPanel.log("Limpieza previa activada para unión: tablas y separadores de ruido se eliminarán antes de exportar.");
+        }
 
         new SwingWorker<MergeResult, String>() {
             @Override
             protected MergeResult doInBackground() throws Exception {
-                return mergeDocumentsIntoSingleEpub(selected, mergeOptions, finalOutputFile, msg -> publish(msg));
+                return mergeDocumentsIntoSingleEpub(selected, mergeOptions, finalOutputFile, cleanNoise, msg -> publish(msg));
             }
 
             @Override
@@ -701,15 +722,23 @@ public class MainFrame extends JFrame {
         File out = chooser.getSelectedFile();
         if (!out.getName().toLowerCase().endsWith(".epub")) out = new File(out.getAbsolutePath() + ".epub");
 
+        ExportCleanupChoice cleanupChoice = askExportCleanupChoice();
+        if (cleanupChoice == ExportCleanupChoice.CANCEL) return;
+        final boolean cleanNoise = cleanupChoice == ExportCleanupChoice.CLEAN_NOISE;
+
         final File outputFile = out;
         setStatus("Generando EPUB…", true);
         logPanel.log("Exportando a: " + outputFile.getAbsolutePath());
+        if (cleanNoise) {
+            logPanel.log("Limpieza previa activada: se quitarán tablas y separadores de ruido antes de exportar.");
+        }
 
         new SwingWorker<Void, String>() {
             @Override
             protected Void doInBackground() throws Exception {
                 boolean includeImages = AppSettingsManager.getInstance().getSettings().isIncludeImagesInEpub();
-                pipeline.exportEpub(currentProject, outputFile, includeImages, this::publish);
+                BookProject projectToExport = prepareProjectForExport(currentProject, cleanNoise, msg -> publish(msg));
+                pipeline.exportEpub(projectToExport, outputFile, includeImages, msg -> publish(msg));
                 return null;
             }
 
@@ -808,6 +837,7 @@ public class MainFrame extends JFrame {
     private BatchProcessResult processFolderRecursively(Path inputFolder, Path outputFolder,
                                                         ImportOptions options,
                                                         FolderFileType fileType,
+                                                        boolean cleanNoise,
                                                         java.util.function.Consumer<String> log) throws IOException {
         List<Path> files = collectFiles(inputFolder, fileType);
         if (files.isEmpty()) {
@@ -842,7 +872,8 @@ public class MainFrame extends JFrame {
                     project = pipeline.importAndAnalyze(filePath.toFile(), options, log);
                 }
                 boolean includeImages = AppSettingsManager.getInstance().getSettings().isIncludeImagesInEpub();
-                pipeline.exportEpub(project, outputPath.toFile(), includeImages, log);
+                BookProject projectToExport = prepareProjectForExport(project, cleanNoise, log);
+                pipeline.exportEpub(projectToExport, outputPath.toFile(), includeImages, log);
                 lastProject = project;
                 exported++;
                 log.accept("  OK → " + outputPath);
@@ -924,6 +955,7 @@ public class MainFrame extends JFrame {
     private MergeResult mergeDocumentsIntoSingleEpub(List<File> files,
                                                       MergeOptions options,
                                                       File outputFile,
+                                                      boolean cleanNoise,
                                                       java.util.function.Consumer<String> log) throws IOException {
         ImportOptions pdfOptions = new ImportOptions();
         pdfOptions.setAutoDetectHeaderFooter(options.autoDetectHeaderFooter());
@@ -959,8 +991,180 @@ public class MainFrame extends JFrame {
 
         BookProject merged = mergeProjects(projects, options.title());
         boolean includeImages = AppSettingsManager.getInstance().getSettings().isIncludeImagesInEpub();
-        pipeline.exportEpub(merged, outputFile, includeImages, log);
+        BookProject projectToExport = prepareProjectForExport(merged, cleanNoise, log);
+        pipeline.exportEpub(projectToExport, outputFile, includeImages, log);
         return new MergeResult(merged, processed);
+    }
+
+    private ExportCleanupChoice askExportCleanupChoice() {
+        Object[] options = {
+                "Sí, limpiar ruido",
+                "No, exportar tal cual",
+                "Cancelar"
+        };
+
+        int selected = JOptionPane.showOptionDialog(
+                this,
+                "Antes de exportar, ¿quieres eliminar posibles tablas falsas y líneas de ruido\n"
+                        + "como separadores de guiones bajos (__________), guiones (------) o iguales (======)?\n\n"
+                        + "Recomendado para mejorar la calidad del audiolibro.",
+                "Limpieza previa de texto",
+                JOptionPane.DEFAULT_OPTION,
+                JOptionPane.QUESTION_MESSAGE,
+                null,
+                options,
+                options[0]
+        );
+
+        if (selected == 0) return ExportCleanupChoice.CLEAN_NOISE;
+        if (selected == 1) return ExportCleanupChoice.KEEP_AS_IS;
+        return ExportCleanupChoice.CANCEL;
+    }
+
+    private BookProject prepareProjectForExport(BookProject source,
+                                                boolean cleanNoise,
+                                                java.util.function.Consumer<? super String> log) {
+        if (!cleanNoise || source == null) return source;
+
+        BookProject copy = deepCopyProject(source);
+        int removedTables = 0;
+        int removedNoiseLines = 0;
+
+        for (Chapter chapter : copy.getChapters()) {
+            List<ContentBlock> kept = new ArrayList<>();
+            for (ContentBlock block : chapter.getBlocks()) {
+                if (block.getType() == tomas.gonzalez.ConversorPdfToEpub.domain.model.ContentBlockType.TABLE) {
+                    removedTables++;
+                    continue;
+                }
+
+                String cleaned = cleanupBlockText(block.getText());
+                int beforeLines = countLines(block.getText());
+                int afterLines = countLines(cleaned);
+                if (afterLines < beforeLines) {
+                    removedNoiseLines += (beforeLines - afterLines);
+                }
+
+                if (cleaned.isBlank()) {
+                    continue;
+                }
+
+                block.setText(cleaned);
+                kept.add(block);
+            }
+            chapter.setBlocks(kept);
+        }
+
+        if (log != null) {
+            log.accept("  Limpieza previa aplicada: tablas eliminadas=" + removedTables
+                    + ", líneas de ruido eliminadas=" + removedNoiseLines + ".");
+        }
+
+        return copy;
+    }
+
+    private String cleanupBlockText(String text) {
+        if (text == null || text.isBlank()) return "";
+
+        String[] lines = text.split("\\n", -1);
+        List<String> kept = new ArrayList<>(lines.length);
+        for (String line : lines) {
+            if (isNoiseLine(line)) continue;
+            kept.add(line);
+        }
+
+        while (!kept.isEmpty() && kept.get(0).isBlank()) {
+            kept.remove(0);
+        }
+        while (!kept.isEmpty() && kept.get(kept.size() - 1).isBlank()) {
+            kept.remove(kept.size() - 1);
+        }
+
+        return String.join("\n", kept).replaceAll("\\n{3,}", "\\n\\n");
+    }
+
+    private boolean isNoiseLine(String line) {
+        if (line == null) return false;
+        String trimmed = line.trim();
+        if (trimmed.isEmpty()) return false;
+        if (NOISE_SEPARATOR_LINE.matcher(trimmed).matches()) return true;
+        return NOISE_TABLE_RULER_LINE.matcher(trimmed).matches();
+    }
+
+    private int countLines(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        return text.split("\\n", -1).length;
+    }
+
+    private BookProject deepCopyProject(BookProject source) {
+        BookProject copy = new BookProject();
+        copy.setSourcePdfPath(source.getSourcePdfPath());
+        copy.setTotalPages(source.getTotalPages());
+        copy.setModified(source.isModified());
+        copy.setMetadata(deepCopyMetadata(source.getMetadata()));
+
+        List<Chapter> chapterCopies = new ArrayList<>();
+        for (Chapter chapter : source.getChapters()) {
+            Chapter c = new Chapter(chapter.getId(), chapter.getTitle(), chapter.getSourcePageStart());
+            List<ContentBlock> blockCopies = new ArrayList<>();
+            for (ContentBlock block : chapter.getBlocks()) {
+                ContentBlock b = new ContentBlock(block.getType(), block.getText(), block.getSourcePage(), block.getOrder());
+                b.setConfidence(block.getConfidence());
+                blockCopies.add(b);
+            }
+            c.setBlocks(blockCopies);
+            chapterCopies.add(c);
+        }
+        copy.setChapters(chapterCopies);
+
+        copy.setRawPages(source.getRawPages() == null ? new ArrayList<>() : new ArrayList<>(source.getRawPages()));
+        copy.setHeaderFooterPatterns(source.getHeaderFooterPatterns() == null
+                ? new ArrayList<>()
+                : new ArrayList<>(source.getHeaderFooterPatterns()));
+        copy.setPageSections(source.getPageSections() == null
+                ? new ArrayList<>()
+                : new ArrayList<>(source.getPageSections()));
+
+        byte[] cover = source.getCoverImageBytes();
+        copy.setCoverImageBytes(cover == null ? null : cover.clone());
+
+        Map<Integer, List<byte[]>> copiedImages = new LinkedHashMap<>();
+        if (source.getPageImages() != null) {
+            for (Map.Entry<Integer, List<byte[]>> entry : source.getPageImages().entrySet()) {
+                List<byte[]> imgs = new ArrayList<>();
+                if (entry.getValue() != null) {
+                    for (byte[] img : entry.getValue()) {
+                        imgs.add(img == null ? null : img.clone());
+                    }
+                }
+                copiedImages.put(entry.getKey(), imgs);
+            }
+        }
+        copy.setPageImages(copiedImages);
+        return copy;
+    }
+
+    private tomas.gonzalez.ConversorPdfToEpub.domain.model.BookMetadata deepCopyMetadata(
+            tomas.gonzalez.ConversorPdfToEpub.domain.model.BookMetadata source) {
+        tomas.gonzalez.ConversorPdfToEpub.domain.model.BookMetadata copy =
+                new tomas.gonzalez.ConversorPdfToEpub.domain.model.BookMetadata();
+        if (source == null) return copy;
+
+        copy.setTitle(source.getTitle());
+        copy.setAuthor(source.getAuthor());
+        copy.setLanguage(source.getLanguage());
+        copy.setIdentifier(source.getIdentifier());
+        copy.setPublisher(source.getPublisher());
+        copy.setSubject(source.getSubject());
+        copy.setDescription(source.getDescription());
+        copy.setDate(source.getDate());
+        return copy;
+    }
+
+    private enum ExportCleanupChoice {
+        CLEAN_NOISE,
+        KEEP_AS_IS,
+        CANCEL
     }
 
     private BookProject importEpubProject(File epubFile,
