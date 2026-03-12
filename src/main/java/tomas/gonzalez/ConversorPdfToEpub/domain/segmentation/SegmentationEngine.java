@@ -40,7 +40,7 @@ public class SegmentationEngine {
             case BY_CHAPTER    -> new ByChapterStrategy();
             case BY_CHAR_COUNT -> new ByCharacterCountStrategy();
             case HYBRID        -> new HybridSegmentationStrategy();
-            case FULL_BOOK     -> new ByCharacterCountStrategy(); // sin límite práctico
+            case FULL_BOOK     -> new ByCharacterCountStrategy();
             default            -> new ByChapterStrategy();
         };
     }

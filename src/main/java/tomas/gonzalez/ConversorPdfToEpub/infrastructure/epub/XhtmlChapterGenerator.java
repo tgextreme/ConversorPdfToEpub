@@ -1,5 +1,8 @@
 package tomas.gonzalez.ConversorPdfToEpub.infrastructure.epub;
 
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.safety.Safelist;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.Chapter;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.ContentBlock;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.ContentBlockType;
@@ -8,6 +11,11 @@ import tomas.gonzalez.ConversorPdfToEpub.domain.model.ContentBlockType;
  * Genera el documento XHTML para un capítulo del libro.
  */
 public class XhtmlChapterGenerator {
+
+    private static final Safelist INLINE_SAFE = Safelist.none()
+            .addTags("strong", "em", "b", "i", "u", "code", "sub", "sup", "br", "a", "span")
+            .addAttributes("a", "href", "title")
+            .addProtocols("a", "href", "http", "https", "mailto", "#");
 
     /** Compatibilidad hacia atrás: incluye siempre imágenes. */
     public String generate(Chapter chapter) {
@@ -54,7 +62,8 @@ public class XhtmlChapterGenerator {
     }
 
     private void appendBlock(StringBuilder sb, ContentBlock block) {
-        String text = escXml(block.getText());
+        String raw = block.getText();
+        String text = renderInline(raw);
         switch (block.getType()) {
             case HEADING_1 -> sb.append("  <h1>").append(text).append("</h1>\n");
             case HEADING_2 -> sb.append("  <h2>").append(text).append("</h2>\n");
@@ -63,9 +72,11 @@ public class XhtmlChapterGenerator {
             case QUOTE -> sb.append("  <blockquote><p>").append(text).append("</p></blockquote>\n");
             case LIST -> {
                 sb.append("  <ul>\n");
-                for (String item : text.split("[\\n;]")) {
+                for (String item : (raw == null ? "" : raw).split("[\\n;]")) {
                     String trimmed = item.trim();
-                    if (!trimmed.isBlank()) sb.append("    <li>").append(trimmed).append("</li>\n");
+                    if (!trimmed.isBlank()) {
+                        sb.append("    <li>").append(renderInline(trimmed)).append("</li>\n");
+                    }
                 }
                 sb.append("  </ul>\n");
             }
@@ -73,23 +84,30 @@ public class XhtmlChapterGenerator {
             case TABLE -> {
                 sb.append("  <table>\n");
                 // block.getText() preserves newlines (stored raw); escXml doesn't modify \n or spaces
-                for (String row : block.getText().split("\n")) {
+                for (String row : (raw == null ? "" : raw).split("\n")) {
                     if (row.trim().isBlank()) continue;
                     sb.append("    <tr>\n");
                     for (String cell : row.split("[ \\t]{3,}|\t")) {
                         String c = cell.trim();
-                        if (!c.isBlank()) sb.append("      <td>").append(escXml(c)).append("</td>\n");
+                        if (!c.isBlank()) sb.append("      <td>").append(renderInline(c)).append("</td>\n");
                     }
                     sb.append("    </tr>\n");
                 }
                 sb.append("  </table>\n");
             }
-            case IMAGE -> sb.append("  <figure><img src=\"../images/").append(text)
+            case IMAGE -> sb.append("  <figure><img src=\"../images/").append(escXml(raw))
                     .append("\" alt=\"Imagen\"/></figure>\n");
             default -> {
                 if (!text.isBlank()) sb.append("  <p>").append(text).append("</p>\n");
             }
         }
+    }
+
+    private String renderInline(String text) {
+        if (text == null || text.isBlank()) return "";
+        Document.OutputSettings out = new Document.OutputSettings();
+        out.prettyPrint(false);
+        return Jsoup.clean(text, "", INLINE_SAFE, out).strip();
     }
 
     private String escXml(String text) {

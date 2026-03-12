@@ -90,6 +90,23 @@ public class OdtImporterTest {
         assertEquals("Texto del cuerpo del capítulo.", b.getText());
     }
 
+    @Test
+    public void importDocument_inlineSpanAndLink_shouldPreserveAsXhtml() throws IOException {
+        String content = odtContent(
+                "<text:h text:outline-level=\"1\">Cap</text:h>"
+                + "<text:p>Texto <text:span text:style-name=\"Strong\">negrita</text:span>"
+                + " y <text:span text:style-name=\"Emphasis\">cursiva</text:span>"
+                + " con <text:a xlink:href=\"https://example.com\">enlace</text:a>.</text:p>"
+        );
+        File f = makeOdt(content, null);
+        BookProject p = importer.importDocument(f, s -> {});
+        ContentBlock b = p.getChapters().get(0).getBlocks().get(0);
+        assertEquals(ContentBlockType.PARAGRAPH, b.getType());
+        assertTrue(b.getText().contains("<strong>negrita</strong>"));
+        assertTrue(b.getText().contains("<em>cursiva</em>"));
+        assertTrue(b.getText().contains("<a href=\"https://example.com\">enlace</a>"));
+    }
+
     // ── List items ────────────────────────────────────────────────────────────
 
     @Test
@@ -181,6 +198,7 @@ public class OdtImporterTest {
                 + "  xmlns:text=\"" + TEXT_NS + "\""
                 + "  xmlns:office=\"" + OFFICE_NS + "\""
                 + "  xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\""
+                + "  xmlns:xlink=\"http://www.w3.org/1999/xlink\""
                 + "  xmlns:meta=\"" + META_NS + "\""
                 + "  xmlns:dc=\"" + DC_NS + "\">"
                 + "<office:body><office:text>"

@@ -896,10 +896,25 @@ public class MainFrame extends JFrame {
     private void handleError(String context, Exception ex) {
         Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
         setStatus("Error", false);
-        logPanel.log("ERROR: " + cause.getMessage());
+        String friendly = friendlyErrorMessage(cause);
+        logPanel.log("ERROR: " + friendly);
         JOptionPane.showMessageDialog(this,
-                context + ":\n" + cause.getMessage(),
+                context + ":\n" + friendly,
                 "Error", JOptionPane.ERROR_MESSAGE);
+    }
+
+    private String friendlyErrorMessage(Throwable cause) {
+        String msg = cause != null ? String.valueOf(cause.getMessage()) : "Error inesperado";
+        if (msg == null || msg.isBlank()) {
+            msg = cause != null ? cause.toString() : "Error inesperado";
+        }
+
+        String normalized = msg.replace('\\', '/');
+        if (normalized.contains("org/apache/pdfbox/Loader")) {
+            return "Faltan dependencias de PDFBox en tiempo de ejecución. "
+                    + "Ejecuta con el JAR empaquetado (mvn package) o usa el launcher portable/instalador.";
+        }
+        return msg;
     }
 
     private MergeResult mergeDocumentsIntoSingleEpub(List<File> files,

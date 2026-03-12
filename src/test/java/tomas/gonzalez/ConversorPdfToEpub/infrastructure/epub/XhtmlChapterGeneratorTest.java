@@ -34,6 +34,15 @@ public class XhtmlChapterGeneratorTest {
     }
 
     @Test
+    public void generate_shouldPreserveInlineFormattingInParagraph() {
+        Chapter ch = new Chapter("ch1", "Cap", 1);
+        ch.addBlock(new ContentBlock(ContentBlockType.PARAGRAPH,
+                "Texto <strong>importante</strong> y <a href=\"https://x.com\">enlace</a>", 1, 0));
+        String xhtml = gen.generate(ch);
+        assertTrue(xhtml.contains("<p>Texto <strong>importante</strong> y <a href=\"https://x.com\">enlace</a></p>"));
+    }
+
+    @Test
     public void generate_shouldRenderHeadings() {
         Chapter ch = new Chapter("ch1", "Cap", 1);
         ch.addBlock(new ContentBlock(ContentBlockType.HEADING_1, "H1 texto", 1, 0));
@@ -78,7 +87,7 @@ public class XhtmlChapterGeneratorTest {
         Chapter ch = new Chapter("ch1", "Cap", 1);
         ch.addBlock(new ContentBlock(ContentBlockType.PARAGRAPH, "A & B < C > D \"E\"", 1, 0));
         String xhtml = gen.generate(ch);
-        assertTrue(xhtml.contains("A &amp; B &lt; C &gt; D &quot;E&quot;"));
+        assertTrue(xhtml.contains("A &amp; B &lt; C &gt; D \"E\""));
     }
 
     @Test

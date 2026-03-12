@@ -9,6 +9,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -31,10 +32,9 @@ public class WindowsSapiTtsEngine implements TtsEngine {
                                     AudioProfile audio, File outputDir) throws IOException {
         outputDir.mkdirs();
 
-        String safeName = String.format("%03d_%s", segment.getOrderIndex(),
-                segment.getTitle().replaceAll("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ_ ]", "")
-                        .strip().replace(" ", "_"));
-        if (safeName.length() > 80) safeName = safeName.substring(0, 80);
+        String projectName = sanitizeName(segment.getProjectId());
+        int segmentNumber = Math.max(1, segment.getOrderIndex() + 1);
+        String safeName = projectName + "_segmento" + segmentNumber;
 
         File wavFile = new File(outputDir, safeName + ".wav");
 
@@ -69,25 +69,73 @@ public class WindowsSapiTtsEngine implements TtsEngine {
                 outputFile.getName().endsWith(".mp3") ? AudioOutputFormat.MP3 : AudioOutputFormat.WAV);
     }
 
+    private String sanitizeName(String value) {
+        String base = (value == null ? "" : value)
+                .replaceAll("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ_ ]", " ")
+                .strip()
+                .replaceAll("\\s+", "_")
+                .replaceAll("_+", "_");
+
+        if (base.isBlank()) {
+            return "audio";
+        }
+
+        if (base.length() > 80) {
+            return base.substring(0, 80);
+        }
+
+        return base;
+    }
+
     @Override
     public List<String> listVoices() {
-        List<String> voices = new ArrayList<>();
-        String ps = """
+                LinkedHashSet<String> voices = new LinkedHashSet<>();
+
+                String sapiPs = """
                 Add-Type -AssemblyName System.Speech
                 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
                 $s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }
                 $s.Dispose()
                 """;
         try {
-            String output = runPowerShellCapture(ps);
+                        String output = runPowerShellCapture(sapiPs);
+                        for (String line : output.split("\r?\n")) {
+                                String v = line.strip();
+                                if (!v.isEmpty()) voices.add(v);
+                        }
+                } catch (Exception ignored) {
+                        // Fallback debajo
+                }
+
+                String registryPs = """
+                                $paths = @(
+                                    'HKLM:\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens',
+                                    'HKLM:\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens'
+                                )
+                                foreach ($p in $paths) {
+                                    if (Test-Path $p) {
+                                        Get-ChildItem $p | ForEach-Object {
+                                            try {
+                                                $name = (Get-ItemProperty $_.PSPath).'(default)'
+                                                if (-not $name) { $name = (Get-ItemProperty $_.PSPath).Name }
+                                                if (-not $name) { $name = $_.PSChildName }
+                                                if ($name) { $name }
+                                            } catch {}
+                                        }
+                                    }
+                                }
+                                """;
+                try {
+                        String output = runPowerShellCapture(registryPs);
             for (String line : output.split("\r?\n")) {
                 String v = line.strip();
-                if (!v.isEmpty()) voices.add(v);
+                                if (!v.isEmpty()) voices.add(v);
             }
-        } catch (Exception e) {
-            // Si SAPI no está disponible, devolver lista vacía
+                } catch (Exception ignored) {
+                        // Sin más fallback
         }
-        return voices;
+
+                return new ArrayList<>(voices);
     }
 
     @Override

@@ -86,6 +86,28 @@ public class DocxImporterTest {
         assertEquals("Este es el texto del párrafo.", b.getText());
     }
 
+    @Test
+    public void importDocument_inlineRunFormatting_shouldPreserveAsXhtml() throws IOException {
+        String richPara = "<w:p>"
+                + "<w:r><w:t>Texto </w:t></w:r>"
+                + "<w:r><w:rPr><w:b/></w:rPr><w:t>negrita</w:t></w:r>"
+                + "<w:r><w:t> y </w:t></w:r>"
+                + "<w:r><w:rPr><w:i/></w:rPr><w:t>cursiva</w:t></w:r>"
+                + "</w:p>";
+
+        String docXml = wmlDoc(
+                wmlPara("Heading1", "Cap")
+                + richPara
+        );
+
+        File f = makeDocx(docXml);
+        BookProject p = importer.importDocument(f, s -> {});
+        ContentBlock b = p.getChapters().get(0).getBlocks().get(0);
+        assertEquals(ContentBlockType.PARAGRAPH, b.getType());
+        assertTrue(b.getText().contains("<strong>negrita</strong>"));
+        assertTrue(b.getText().contains("<em>cursiva</em>"));
+    }
+
     // ── Spanish heading style ─────────────────────────────────────────────────
 
     @Test

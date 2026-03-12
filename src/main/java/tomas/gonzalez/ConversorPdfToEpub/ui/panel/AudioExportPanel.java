@@ -12,6 +12,7 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.io.File;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Panel principal de exportación a audio.
@@ -141,6 +142,14 @@ public class AudioExportPanel extends JPanel {
         }
 
         File outputDir = new File(outDir);
+        File targetDir = new File(outputDir, resolveProjectFolderName(segments));
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            JOptionPane.showMessageDialog(this,
+                "No se pudo crear la carpeta de salida:\n" + targetDir.getAbsolutePath(),
+                "Error de escritura", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
         VoiceProfile voice = voicePanel.buildProfile();
         AudioProfile audio = new AudioProfile();
         audio.setFormat((AudioOutputFormat) formatCombo.getSelectedItem());
@@ -168,12 +177,33 @@ public class AudioExportPanel extends JPanel {
                 long ok = results.stream().filter(AudioArtifact::exists).count();
                 long fail = segments.size() - ok;
                 progressBar.setString("Completado");
-                statusLabel.setText(String.format("✓ %d archivos generados%s en: %s",
-                        ok, fail > 0 ? " (" + fail + " errores)" : "", outputDir.getAbsolutePath()));
+
+                if (fail > 0) {
+                    String firstError = jobManager.getQueue().stream()
+                        .filter(j -> j.getStatus() == JobStatus.FAILED)
+                        .map(SynthesizeSegmentJob::getErrorMessage)
+                        .filter(Objects::nonNull)
+                        .map(String::strip)
+                        .filter(s -> !s.isEmpty())
+                        .findFirst()
+                        .orElse("Error no detallado");
+
+                    statusLabel.setText(String.format("✓ %d OK / %d error(es). Primer error: %s",
+                        ok, fail, firstError));
+                    JOptionPane.showMessageDialog(this,
+                        "La síntesis terminó con errores.\n\n"
+                            + "Correctos: " + ok + "\n"
+                            + "Errores: " + fail + "\n\n"
+                            + "Primer error:\n" + firstError,
+                        "Síntesis con errores", JOptionPane.WARNING_MESSAGE);
+                } else {
+                    statusLabel.setText(String.format("✓ %d archivos generados en: %s",
+                        ok, targetDir.getAbsolutePath()));
+                }
             })
         );
 
-        jobManager.submitAll(segments, voice, audio, outputDir);
+        jobManager.submitAll(segments, voice, audio, targetDir);
     }
 
     private void chooseOutputDir() {
@@ -188,5 +218,49 @@ public class AudioExportPanel extends JPanel {
     private void setDefaultOutputDir() {
         String defaultDir = System.getProperty("user.home") + File.separator + "Audios";
         outputDirField.setText(defaultDir);
+    }
+
+    private String resolveProjectFolderName(List<TextSegment> segments) {
+        String candidate = null;
+
+        if (currentProject != null && currentProject.getMetadata() != null) {
+            candidate = currentProject.getMetadata().getTitle();
+        }
+
+        if ((candidate == null || candidate.isBlank()) && currentProject != null
+                && currentProject.getSourcePdfPath() != null && !currentProject.getSourcePdfPath().isBlank()) {
+            String sourcePath = currentProject.getSourcePdfPath();
+            String baseName = new File(sourcePath).getName();
+            int dot = baseName.lastIndexOf('.');
+            candidate = dot > 0 ? baseName.substring(0, dot) : baseName;
+        }
+
+        if ((candidate == null || candidate.isBlank()) && !segments.isEmpty()) {
+            candidate = segments.get(0).getProjectId();
+        }
+
+        if (candidate == null || candidate.isBlank()) {
+            candidate = "proyecto_audio";
+        }
+
+        return sanitizeFileNamePart(candidate);
+    }
+
+    private String sanitizeFileNamePart(String value) {
+        String cleaned = value
+            .replaceAll("[\\\\/:*?\"<>|]", " ")
+            .strip()
+            .replaceAll("\\s+", "_")
+            .replaceAll("_+", "_");
+
+        if (cleaned.isBlank()) {
+            return "proyecto_audio";
+        }
+
+        if (cleaned.length() > 80) {
+            return cleaned.substring(0, 80);
+        }
+
+        return cleaned;
     }
 }

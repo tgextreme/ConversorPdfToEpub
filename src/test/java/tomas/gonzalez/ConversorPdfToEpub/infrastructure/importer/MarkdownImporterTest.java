@@ -72,6 +72,22 @@ public class MarkdownImporterTest {
     }
 
     @Test
+    public void importDocument_indentedAtxHeading_shouldBeDetectedAsChapter() throws IOException {
+        File f = mdFile("   # Capítulo Con Sangría\n\nTexto.");
+        BookProject p = importer.importDocument(f, s -> {});
+        assertEquals(1, p.getChapters().size());
+        assertEquals("Capítulo Con Sangría", p.getChapters().get(0).getTitle());
+    }
+
+    @Test
+    public void importDocument_headingTitleWithBoldMarkdown_shouldBePlainChapterTitle() throws IOException {
+        File f = mdFile("# **Título Principal**\n\nTexto.");
+        BookProject p = importer.importDocument(f, s -> {});
+        assertEquals(1, p.getChapters().size());
+        assertEquals("Título Principal", p.getChapters().get(0).getTitle());
+    }
+
+    @Test
     public void importDocument_onlyH2Headings_shouldSplitByH2() throws IOException {
         File f = mdFile("## Sección A\n\nTexto A.\n\n## Sección B\n\nTexto B.");
         BookProject p = importer.importDocument(f, s -> {});
@@ -86,6 +102,17 @@ public class MarkdownImporterTest {
         boolean hasH2Block = p.getChapters().get(0).getBlocks().stream()
                 .anyMatch(b -> b.getType() == ContentBlockType.HEADING_2);
         assertTrue("## debe ser bloque HEADING_2 dentro del capítulo", hasH2Block);
+    }
+
+    @Test
+    public void importDocument_h2InlineMarkdown_shouldPreserveFormattingInHeadingBlock() throws IOException {
+        File f = mdFile("# Capítulo\n\n## **Subsección**\n\nTexto.");
+        BookProject p = importer.importDocument(f, s -> {});
+        ContentBlock heading = p.getChapters().get(0).getBlocks().stream()
+                .filter(b -> b.getType() == ContentBlockType.HEADING_2)
+                .findFirst()
+                .orElseThrow();
+        assertTrue(heading.getText().contains("<strong>Subsección</strong>"));
     }
 
     // ── Setext headings ───────────────────────────────────────────────────────
@@ -141,24 +168,22 @@ public class MarkdownImporterTest {
         assertFalse("El capítulo no debe estar vacío", p.getChapters().get(0).getBlocks().isEmpty());
     }
 
-    // ── Inline markdown stripping ─────────────────────────────────────────────
+    // ── Inline markdown formatting ────────────────────────────────────────────
 
     @Test
-    public void importDocument_boldText_shouldBeStripped() throws IOException {
+    public void importDocument_boldText_shouldBeConvertedToStrong() throws IOException {
         File f = mdFile("# Cap\n\nEste texto es **muy importante** y resaltado.");
         BookProject p = importer.importDocument(f, s -> {});
         String text = p.getChapters().get(0).getBlocks().get(0).getText();
-        assertFalse("Los ** no deben aparecer en el resultado", text.contains("**"));
-        assertTrue("El texto base debe preservarse", text.contains("muy importante"));
+        assertTrue("Debe conservar negrita como <strong>", text.contains("<strong>muy importante</strong>"));
     }
 
     @Test
-    public void importDocument_link_shouldPreserveText() throws IOException {
+    public void importDocument_link_shouldCreateAnchorTag() throws IOException {
         File f = mdFile("# Cap\n\nVisita [Google](https://google.com) para más info.");
         BookProject p = importer.importDocument(f, s -> {});
         String text = p.getChapters().get(0).getBlocks().get(0).getText();
-        assertTrue("El texto del enlace debe preservarse", text.contains("Google"));
-        assertFalse("La URL debe eliminarse", text.contains("https://google.com"));
+        assertTrue("Debe contener el enlace XHTML", text.contains("<a href=\"https://google.com\">Google</a>"));
     }
 
     // ── Empty document ────────────────────────────────────────────────────────

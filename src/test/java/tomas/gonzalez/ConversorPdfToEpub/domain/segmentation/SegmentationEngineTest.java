@@ -141,6 +141,40 @@ public class SegmentationEngineTest {
         assertEquals(1, segments.size());
     }
 
+    @Test
+    public void segment_fullBook_shouldRespectMaxCharsAndSplitWhenNeeded() {
+        BookProject project = makeProjectWithLongChapter("Capítulo largo", 120);
+        SegmentationProfile profile = new SegmentationProfile();
+        profile.setSplitMode(SplitMode.FULL_BOOK);
+        profile.setMaxChars(200);
+
+        List<TextSegment> segments = engine.segment(project, profile);
+
+        assertTrue("Expected multiple segments in FULL_BOOK with low maxChars", segments.size() > 1);
+        for (TextSegment seg : segments) {
+            assertTrue(seg.getCharCount() <= 200);
+        }
+    }
+
+    @Test
+    public void segment_fullBook_withoutReadableText_shouldReturnEmpty() {
+        BookProject project = new BookProject();
+        BookMetadata meta = new BookMetadata();
+        meta.setTitle("Sin texto");
+        project.setMetadata(meta);
+
+        Chapter chapter = new Chapter("ch1", "Capítulo", 0);
+        chapter.addBlock(new ContentBlock(ContentBlockType.IMAGE, "img.png", 0, 0));
+        project.setChapters(List.of(chapter));
+
+        SegmentationProfile profile = new SegmentationProfile();
+        profile.setSplitMode(SplitMode.FULL_BOOK);
+
+        List<TextSegment> segments = engine.segment(project, profile);
+
+        assertTrue(segments.isEmpty());
+    }
+
     // ── static utility methods ─────────────────────────────────────────────────
 
     @Test

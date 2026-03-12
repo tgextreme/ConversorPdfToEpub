@@ -25,7 +25,7 @@ public class App {
             } else {
                 FlatDarkLaf.setup();
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
             } catch (Exception ignored) {

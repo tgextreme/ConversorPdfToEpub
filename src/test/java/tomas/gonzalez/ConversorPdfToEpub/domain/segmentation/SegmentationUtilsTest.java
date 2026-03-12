@@ -101,6 +101,25 @@ public class SegmentationUtilsTest {
     }
 
     @Test
+    public void extractText_nullChapter_shouldReturnEmptyString() {
+        String text = SegmentationUtils.extractText(null);
+        assertNotNull(text);
+        assertTrue(text.isEmpty());
+    }
+
+    @Test
+    public void extractText_shouldIgnoreNullBlocksAndNullTypes() {
+        Chapter ch = new Chapter("ch1", "Capítulo", 0);
+        ch.addBlock(null);
+        ch.addBlock(new ContentBlock(null, "No legible", 0, 0));
+        ch.addBlock(new ContentBlock(ContentBlockType.PARAGRAPH, "Texto válido.", 0, 1));
+
+        String text = SegmentationUtils.extractText(ch);
+
+        assertEquals("Texto válido.", text);
+    }
+
+    @Test
     public void extractText_paragraphsAreSeparatedByDoubleNewline() {
         Chapter ch = new Chapter("ch1", "X", 0);
         ch.addBlock(new ContentBlock(ContentBlockType.PARAGRAPH, "A.", 0, 0));

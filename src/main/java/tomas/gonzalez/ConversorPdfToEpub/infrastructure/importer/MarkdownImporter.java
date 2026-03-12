@@ -54,7 +54,7 @@ public class MarkdownImporter implements DocumentImporter {
         if (chapters.isEmpty()) {
             Chapter ch = new Chapter(ImporterUtils.chapterId(1),
                     project.getMetadata().getTitle(), 0);
-            String text = stripInlineMarkdown(raw).strip();
+            String text = inlineMarkdownToXhtml(raw).strip();
             if (!text.isBlank()) ch.addBlock(new ContentBlock(ContentBlockType.PARAGRAPH, text, 0, 0));
             chapters.add(ch);
         }
@@ -115,11 +115,11 @@ public class MarkdownImporter implements DocumentImporter {
         int blockOrder = 0;
 
         for (int i = start; i < lines.length; i++) {
-            String line = lines[i];
+            String line = stripUpTo3LeadingSpaces(lines[i]);
 
             // Setext heading (next line is === or ---) — peek ahead
             if (i + 1 < lines.length) {
-                String next = lines[i + 1];
+                String next = stripUpTo3LeadingSpaces(lines[i + 1]);
                 if (next.matches("=+\\s*") && !line.isBlank()) {
                     blockOrder = flushAll(paraAccumulator, listAccumulator, quoteAccumulator,
                             chapters, blockOrder, inList, inQuote);
@@ -182,8 +182,8 @@ public class MarkdownImporter implements DocumentImporter {
                 }
                 if (!paraAccumulator.isEmpty()) {
                     String joined = String.join(" ", paraAccumulator).strip();
-                    if (!joined.isBlank()) ImporterUtils.addBlock(chapters, ContentBlockType.PARAGRAPH,
-                            stripInlineMarkdown(joined), blockOrder++);
+                        if (!joined.isBlank()) ImporterUtils.addBlock(chapters, ContentBlockType.PARAGRAPH,
+                            inlineMarkdownToXhtml(joined), blockOrder++);
                     paraAccumulator.clear();
                 }
                 continue;
@@ -195,13 +195,13 @@ public class MarkdownImporter implements DocumentImporter {
                     if (!paraAccumulator.isEmpty()) {
                         String joined = String.join(" ", paraAccumulator).strip();
                         ImporterUtils.addBlock(chapters, ContentBlockType.PARAGRAPH,
-                                stripInlineMarkdown(joined), blockOrder++);
+                            inlineMarkdownToXhtml(joined), blockOrder++);
                         paraAccumulator.clear();
                     }
                     inList = true;
                 }
                 String item = line.replaceFirst("\\s*[-*+]\\s+|\\s*\\d+\\.\\s+", "").strip();
-                listAccumulator.add(stripInlineMarkdown(item));
+                listAccumulator.add(inlineMarkdownToXhtml(item));
                 continue;
             }
 
@@ -214,7 +214,7 @@ public class MarkdownImporter implements DocumentImporter {
                 }
                 inQuote = true;
                 String content = line.startsWith("> ") ? line.substring(2) : line.substring(1);
-                quoteAccumulator.add(stripInlineMarkdown(content.strip()));
+                quoteAccumulator.add(inlineMarkdownToXhtml(content.strip()));
                 continue;
             }
 
@@ -261,10 +261,12 @@ public class MarkdownImporter implements DocumentImporter {
      * Determina qué nivel de encabezado (#, ##, ...) actúa como divisor de capítulo.
      */
     private int detectChapterLevel(String[] lines, int start) {
-        for (String line : lines) {
+        for (int i = start; i < lines.length; i++) {
+            String line = stripUpTo3LeadingSpaces(lines[i]);
             if (line.startsWith("# ")) return 1;
         }
-        for (String line : lines) {
+        for (int i = start; i < lines.length; i++) {
+            String line = stripUpTo3LeadingSpaces(lines[i]);
             if (line.startsWith("## ")) return 2;
         }
         return 1;
@@ -276,12 +278,14 @@ public class MarkdownImporter implements DocumentImporter {
      */
     private int addHeading(List<Chapter> chapters, int level, String text,
                            int chapterLevel, int blockOrder) {
+        String headingInline = inlineMarkdownToXhtml(text);
+        String headingPlain = inlineMarkdownToPlain(text);
         if (level == chapterLevel) {
             int newIdx = chapters.size() + 1;
-            chapters.add(new Chapter(ImporterUtils.chapterId(newIdx), text, 0));
+            chapters.add(new Chapter(ImporterUtils.chapterId(newIdx), headingPlain, 0));
             return 0;
         }
-        ImporterUtils.addBlock(chapters, ImporterUtils.headingType(level), text, blockOrder);
+        ImporterUtils.addBlock(chapters, ImporterUtils.headingType(level), headingInline, blockOrder);
         return blockOrder + 1;
     }
 
@@ -302,34 +306,65 @@ public class MarkdownImporter implements DocumentImporter {
             String joined = String.join(" ", para).strip();
             if (!joined.isBlank())
                 ImporterUtils.addBlock(chapters, ContentBlockType.PARAGRAPH,
-                        stripInlineMarkdown(joined), order++);
+                    inlineMarkdownToXhtml(joined), order++);
             para.clear();
         }
         return order;
     }
 
-    /** Elimina marcadores de formato en línea: **, *, _, `, ~~, [text](url), ![alt](url). */
-    static String stripInlineMarkdown(String text) {
+    /** Convierte Markdown inline básico a XHTML seguro (negrita, cursiva, links, code). */
+    static String inlineMarkdownToXhtml(String text) {
         if (text == null) return "";
-        return text
+        String s = escXml(text);
+        return s
                 // images before links
                 .replaceAll("!\\[([^\\]]*)]\\([^)]*\\)", "$1")
                 // links
-                .replaceAll("\\[([^\\]]*)]\\([^)]*\\)", "$1")
+                .replaceAll("\\[([^\\]]*)]\\(([^)]+)\\)", "<a href=\"$2\">$1</a>")
                 // bold+italic
+                .replaceAll("\\*{3}([^*]+)\\*{3}", "<strong><em>$1</em></strong>")
+                .replaceAll("_{3}([^_]+)_{3}", "<strong><em>$1</em></strong>")
+                // bold
+                .replaceAll("\\*{2}([^*]+)\\*{2}", "<strong>$1</strong>")
+                .replaceAll("_{2}([^_]+)_{2}", "<strong>$1</strong>")
+                // italic
+                .replaceAll("\\*([^*]+)\\*", "<em>$1</em>")
+                .replaceAll("_([^_]+)_", "<em>$1</em>")
+                // strikethrough
+                .replaceAll("~~([^~]+)~~", "<span>$1</span>")
+                // inline code
+                .replaceAll("`([^`]+)`", "<code>$1</code>")
+                .strip();
+    }
+
+    static String inlineMarkdownToPlain(String text) {
+        if (text == null) return "";
+        return text
+                .replaceAll("!\\[([^\\]]*)]\\([^)]*\\)", "$1")
+                .replaceAll("\\[([^\\]]*)]\\([^)]*\\)", "$1")
                 .replaceAll("\\*{3}([^*]+)\\*{3}", "$1")
                 .replaceAll("_{3}([^_]+)_{3}", "$1")
-                // bold
                 .replaceAll("\\*{2}([^*]+)\\*{2}", "$1")
                 .replaceAll("_{2}([^_]+)_{2}", "$1")
-                // italic
                 .replaceAll("\\*([^*]+)\\*", "$1")
                 .replaceAll("_([^_]+)_", "$1")
-                // strikethrough
                 .replaceAll("~~([^~]+)~~", "$1")
-                // inline code
                 .replaceAll("`([^`]+)`", "$1")
                 .strip();
+    }
+
+    private static String stripUpTo3LeadingSpaces(String line) {
+        if (line == null || line.isEmpty()) return "";
+        int i = 0;
+        while (i < line.length() && i < 3 && line.charAt(i) == ' ') i++;
+        return line.substring(i);
+    }
+
+    private static String escXml(String text) {
+        return text.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;");
     }
 
     private void log(Consumer<String> log, String msg) {

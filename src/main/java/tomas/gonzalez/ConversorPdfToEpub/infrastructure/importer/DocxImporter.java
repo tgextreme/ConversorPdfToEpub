@@ -131,6 +131,10 @@ public class DocxImporter implements DocumentImporter {
         private boolean inRunText = false;
         private boolean preserveSpace = false;
         private final StringBuilder currentText = new StringBuilder();
+        private final StringBuilder runText = new StringBuilder();
+        private boolean runBold = false;
+        private boolean runItalic = false;
+        private boolean runUnderline = false;
 
         // List accumulation
         private boolean currentIsListItem = false;
@@ -164,7 +168,16 @@ public class DocxImporter implements DocumentImporter {
                     // presence of numPr means paragraph is a list item
                     if (inParagraphProps) currentIsListItem = true;
                 }
-                case "r" -> inRun = true;
+                case "r" -> {
+                    inRun = true;
+                    runText.setLength(0);
+                    runBold = false;
+                    runItalic = false;
+                    runUnderline = false;
+                }
+                case "b" -> { if (inRun) runBold = true; }
+                case "i" -> { if (inRun) runItalic = true; }
+                case "u" -> { if (inRun) runUnderline = true; }
                 case "t" -> {
                     if (inRun) {
                         inRunText = true;
@@ -187,9 +200,9 @@ public class DocxImporter implements DocumentImporter {
         public void characters(char[] ch, int start, int length) {
             if (inRunText) {
                 if (preserveSpace) {
-                    currentText.append(ch, start, length);
+                    runText.append(ch, start, length);
                 } else {
-                    currentText.append(ch, start, length);
+                    runText.append(ch, start, length);
                 }
             }
         }
@@ -201,7 +214,10 @@ public class DocxImporter implements DocumentImporter {
                     inRunText = false;
                     preserveSpace = false;
                 }
-                case "r" -> inRun = false;
+                case "r" -> {
+                    appendRun();
+                    inRun = false;
+                }
                 case "pPr" -> inParagraphProps = false;
                 case "p" -> {
                     String text = currentText.toString().strip();
@@ -229,6 +245,33 @@ public class DocxImporter implements DocumentImporter {
                 }
                 case "body" -> flushList();
             }
+        }
+
+        private void appendRun() {
+            if (runText.length() == 0) {
+                runBold = false;
+                runItalic = false;
+                runUnderline = false;
+                return;
+            }
+
+            String s = escXml(runText.toString());
+            if (runUnderline) s = "<u>" + s + "</u>";
+            if (runItalic) s = "<em>" + s + "</em>";
+            if (runBold) s = "<strong>" + s + "</strong>";
+            currentText.append(s);
+
+            runText.setLength(0);
+            runBold = false;
+            runItalic = false;
+            runUnderline = false;
+        }
+
+        private String escXml(String text) {
+            return text.replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                    .replace("\"", "&quot;");
         }
 
         // ── Output assembly ──────────────────────────────────────────────────

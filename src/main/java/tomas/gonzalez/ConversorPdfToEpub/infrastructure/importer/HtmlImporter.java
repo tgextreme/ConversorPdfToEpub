@@ -4,6 +4,7 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
+import org.jsoup.safety.Safelist;
 import tomas.gonzalez.ConversorPdfToEpub.domain.model.*;
 
 import java.io.File;
@@ -32,6 +33,10 @@ import java.util.function.Consumer;
 public class HtmlImporter implements DocumentImporter {
 
     private static final Set<String> SUPPORTED = Set.of("html", "htm", "xhtml");
+    private static final Safelist INLINE_SAFE = Safelist.none()
+            .addTags("strong", "em", "b", "i", "u", "code", "sub", "sup", "br", "a", "span")
+            .addAttributes("a", "href", "title")
+            .addProtocols("a", "href", "http", "https", "mailto", "#");
 
     @Override
     public boolean supports(String extension) {
@@ -133,7 +138,7 @@ public class HtmlImporter implements DocumentImporter {
 
         // ── Encabezado no-capítulo (h2, h3, etc.) ────────────────────────────
         if (elLevel > 0) {
-            String text = el.text().strip();
+            String text = inline(el);
             ImporterUtils.addBlock(chapters, ImporterUtils.headingType(elLevel), text, blockOrder);
             return blockOrder + 1;
         }
@@ -141,14 +146,14 @@ public class HtmlImporter implements DocumentImporter {
         // ── Elementos estructurales ───────────────────────────────────────────
         switch (tag) {
             case "p" -> {
-                String text = el.text().strip();
+                String text = inline(el);
                 if (!text.isBlank()) {
                     ImporterUtils.addBlock(chapters, ContentBlockType.PARAGRAPH, text, blockOrder);
                     return blockOrder + 1;
                 }
             }
             case "blockquote" -> {
-                String text = el.text().strip();
+                String text = inline(el);
                 if (!text.isBlank()) {
                     ImporterUtils.addBlock(chapters, ContentBlockType.QUOTE, text, blockOrder);
                     return blockOrder + 1;
@@ -182,7 +187,7 @@ public class HtmlImporter implements DocumentImporter {
                 }
             }
             case "pre", "code" -> {
-                String text = el.text().strip();
+                String text = inline(el);
                 if (!text.isBlank()) {
                     ImporterUtils.addBlock(chapters, ContentBlockType.PARAGRAPH, text, blockOrder);
                     return blockOrder + 1;
@@ -230,7 +235,7 @@ public class HtmlImporter implements DocumentImporter {
     private String extractListItems(Element list) {
         StringBuilder sb = new StringBuilder();
         for (Element li : list.select("li")) {
-            String text = li.text().strip();
+            String text = inline(li);
             if (!text.isBlank()) sb.append(text).append("\n");
         }
         return sb.toString().strip();
@@ -241,7 +246,7 @@ public class HtmlImporter implements DocumentImporter {
         for (Element row : table.select("tr")) {
             StringBuilder rowSb = new StringBuilder();
             for (Element cell : row.select("td, th")) {
-                String text = cell.text().strip();
+                String text = inline(cell);
                 if (!text.isBlank()) {
                     if (rowSb.length() > 0) rowSb.append("   ");
                     rowSb.append(text);
@@ -250,6 +255,11 @@ public class HtmlImporter implements DocumentImporter {
             if (rowSb.length() > 0) sb.append(rowSb).append("\n");
         }
         return sb.toString().strip();
+    }
+
+    private String inline(Element el) {
+        if (el == null) return "";
+        return Jsoup.clean(el.html(), INLINE_SAFE).strip();
     }
 
     private void log(Consumer<String> log, String msg) {

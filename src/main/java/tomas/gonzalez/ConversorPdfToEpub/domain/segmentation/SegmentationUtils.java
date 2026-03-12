@@ -23,9 +23,12 @@ class SegmentationUtils {
 
     /** Extrae el texto TTS de un capítulo, uniendo solo los bloques legibles. */
     static String extractText(Chapter chapter) {
+        if (chapter == null || chapter.getBlocks() == null || chapter.getBlocks().isEmpty()) {
+            return "";
+        }
         StringBuilder sb = new StringBuilder();
         for (ContentBlock block : chapter.getBlocks()) {
-            if (!isReadableBlock(block.getType())) continue;
+            if (block == null || block.getType() == null || !isReadableBlock(block.getType())) continue;
             String text = block.getText();
             if (text != null && !text.isBlank()) {
                 sb.append(text.strip()).append("\n\n");

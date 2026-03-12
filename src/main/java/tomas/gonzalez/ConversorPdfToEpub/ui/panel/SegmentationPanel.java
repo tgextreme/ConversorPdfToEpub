@@ -24,11 +24,18 @@ import java.util.List;
  */
 public class SegmentationPanel extends JPanel {
 
+    private static final SplitMode[] SUPPORTED_MODES = {
+            SplitMode.FULL_BOOK,
+            SplitMode.BY_CHAPTER,
+            SplitMode.BY_CHAR_COUNT,
+            SplitMode.HYBRID
+    };
+
     private BookProject currentProject;
     private List<TextSegment> currentSegments = new ArrayList<>();
 
     // ── Controles de configuración ────────────────────────────────────────────
-    private final JComboBox<SplitMode>  modeCombo     = new JComboBox<>(SplitMode.values());
+    private final JComboBox<SplitMode>  modeCombo     = new JComboBox<>(SUPPORTED_MODES);
     private final JSpinner              maxCharsField = new JSpinner(new SpinnerNumberModel(4000, 100, 50000, 500));
     private final JCheckBox             mergeCheck    = new JCheckBox("Fusionar segmentos cortos", true);
     private final JButton               segmentBtn    = new JButton("Segmentar →");
@@ -92,8 +99,11 @@ public class SegmentationPanel extends JPanel {
 
     private void updateMaxCharsVisibility() {
         SplitMode mode = (SplitMode) modeCombo.getSelectedItem();
-        boolean needsLimit = mode == SplitMode.BY_CHAR_COUNT || mode == SplitMode.HYBRID;
+        boolean needsLimit = mode == SplitMode.FULL_BOOK
+                || mode == SplitMode.BY_CHAR_COUNT
+                || mode == SplitMode.HYBRID;
         maxCharsField.setEnabled(needsLimit);
+        mergeCheck.setEnabled(mode == SplitMode.HYBRID);
     }
 
     // ── API pública ───────────────────────────────────────────────────────────
@@ -126,12 +136,27 @@ public class SegmentationPanel extends JPanel {
 
     private void runSegmentation() {
         if (currentProject == null) return;
-        SegmentationProfile profile = buildProfile();
-        SegmentationEngine engine = new SegmentationEngine();
-        currentSegments = engine.segment(currentProject, profile);
-        tableModel.setSegments(currentSegments);
-        updateSummary();
-        if (onSegmentsChanged != null) onSegmentsChanged.run();
+        try {
+            SegmentationProfile profile = buildProfile();
+            SegmentationEngine engine = new SegmentationEngine();
+            currentSegments = engine.segment(currentProject, profile);
+            tableModel.setSegments(currentSegments);
+            updateSummary();
+
+            if (currentSegments.isEmpty()) {
+                summaryLabel.setText("0 segmentos — no hay bloques legibles para TTS (párrafos, listas, citas, títulos). ");
+                JOptionPane.showMessageDialog(this,
+                        "No se pudo generar ningún segmento legible para audio.\n"
+                                + "Revisa la estructura detectada o cambia el modo de segmentación.",
+                        "Sin segmentos", JOptionPane.WARNING_MESSAGE);
+            }
+            if (onSegmentsChanged != null) onSegmentsChanged.run();
+        } catch (Exception ex) {
+            summaryLabel.setText("Error al segmentar: " + ex.getMessage());
+            JOptionPane.showMessageDialog(this,
+                    "Error al segmentar: " + ex.getMessage(),
+                    "Segmentación", JOptionPane.ERROR_MESSAGE);
+        }
     }
 
     private void updateSummary() {

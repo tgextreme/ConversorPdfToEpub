@@ -32,6 +32,7 @@ public class OdtImporter implements DocumentImporter {
     private static final String OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
     private static final String META_NS = "urn:oasis:names:tc:opendocument:xmlns:meta:1.0";
     private static final String DC_NS = "http://purl.org/dc/elements/1.1/";
+    private static final String XLINK_NS = "http://www.w3.org/1999/xlink";
 
     @Override
     public boolean supports(String extension) {
@@ -120,6 +121,7 @@ public class OdtImporter implements DocumentImporter {
         private final StringBuilder tableRowBuf = new StringBuilder();
         private final List<String> tableRows = new ArrayList<>();
         private boolean inTableCell = false;
+        private final Deque<String> inlineClosers = new ArrayDeque<>();
 
         // Output
         private final List<ContentBlock> pendingBlocks = new ArrayList<>();
@@ -142,12 +144,41 @@ public class OdtImporter implements DocumentImporter {
                         currentHeadingLevel = 0;
                         currentStyleName = safeAttr(attrs, TEXT_NS, "style-name");
                         currentText.setLength(0);
+                        inlineClosers.clear();
                     }
                 }
                 case "list-item" -> {
                     if (TEXT_NS.equals(uri)) {
                         inListItem = true;
                         currentText.setLength(0);
+                        inlineClosers.clear();
+                    }
+                }
+                case "span" -> {
+                    if (TEXT_NS.equals(uri)) {
+                        String styleName = safeAttr(attrs, TEXT_NS, "style-name");
+                        String closer = openInlineForStyle(styleName);
+                        inlineClosers.push(closer);
+                    }
+                }
+                case "a" -> {
+                    if (TEXT_NS.equals(uri)) {
+                        String href = safeAttr(attrs, XLINK_NS, "href");
+                        if (!href.isBlank()) {
+                            currentText.append("<a href=\"").append(escAttr(href)).append("\">");
+                            inlineClosers.push("</a>");
+                        } else {
+                            inlineClosers.push("");
+                        }
+                    }
+                }
+                case "s" -> {
+                    if (TEXT_NS.equals(uri)) {
+                        String c = safeAttr(attrs, TEXT_NS, "c");
+                        int spaces = 1;
+                        try { if (!c.isBlank()) spaces = Math.max(1, Integer.parseInt(c.strip())); }
+                        catch (NumberFormatException ignored) {}
+                        currentText.append(" ".repeat(spaces));
                     }
                 }
                 case "table" -> {
@@ -181,7 +212,7 @@ public class OdtImporter implements DocumentImporter {
             if (top.startsWith("p@") || top.startsWith("h@")
                     || top.startsWith("span@") || top.startsWith("s@")
                     || top.startsWith("a@")) {
-                currentText.append(ch, start, length);
+                currentText.append(escXml(new String(ch, start, length)));
             }
         }
 
@@ -263,6 +294,12 @@ public class OdtImporter implements DocumentImporter {
                         }
                     }
                 }
+                case "span", "a" -> {
+                    if (TEXT_NS.equals(uri) && !inlineClosers.isEmpty()) {
+                        String closer = inlineClosers.pop();
+                        if (closer != null && !closer.isEmpty()) currentText.append(closer);
+                    }
+                }
             }
         }
 
@@ -337,6 +374,41 @@ public class OdtImporter implements DocumentImporter {
             String val = attrs.getValue(ns, local);
             if (val == null) val = attrs.getValue(local);
             return val != null ? val : "";
+        }
+
+        private String openInlineForStyle(String styleName) {
+            if (styleName == null || styleName.isBlank()) return "";
+            String s = styleName.replace("_20_", " ").toLowerCase();
+            StringBuilder close = new StringBuilder();
+
+            if (s.contains("bold") || s.contains("strong") || s.contains("negrita")) {
+                currentText.append("<strong>");
+                close.insert(0, "</strong>");
+            }
+            if (s.contains("italic") || s.contains("emphasis") || s.contains("cursiva")) {
+                currentText.append("<em>");
+                close.insert(0, "</em>");
+            }
+            if (s.contains("underline") || s.contains("subrayado")) {
+                currentText.append("<u>");
+                close.insert(0, "</u>");
+            }
+            if (s.contains("code") || s.contains("mono") || s.contains("courier")) {
+                currentText.append("<code>");
+                close.insert(0, "</code>");
+            }
+            return close.toString();
+        }
+
+        private String escXml(String text) {
+            return text.replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                    .replace("\"", "&quot;");
+        }
+
+        private String escAttr(String text) {
+            return escXml(text).replace("'", "&apos;");
         }
     }
 

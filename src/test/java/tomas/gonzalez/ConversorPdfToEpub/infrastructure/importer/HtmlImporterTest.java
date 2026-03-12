@@ -110,6 +110,17 @@ public class HtmlImporterTest {
     }
 
     @Test
+    public void importDocument_paragraphInlineFormatting_shouldBePreservedAsXhtml() throws IOException {
+        File f = htmlFile("<html><body>"
+                + "<h1>Cap</h1><p>Texto <strong>importante</strong> y <a href='https://x.com'>enlace</a>.</p>"
+                + "</body></html>");
+        BookProject p = importer.importDocument(f, s -> {});
+        ContentBlock block = p.getChapters().get(0).getBlocks().get(0);
+        assertTrue(block.getText().contains("<strong>importante</strong>"));
+        assertTrue(block.getText().contains("<a href=\"https://x.com\">enlace</a>"));
+    }
+
+    @Test
     public void importDocument_blockquote_shouldCreateQuoteBlock() throws IOException {
         File f = htmlFile("<html><body>"
                 + "<h1>Cap</h1><blockquote>Una cita importante.</blockquote>"
