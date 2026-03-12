@@ -100,6 +100,10 @@ public class MainFrame extends JFrame {
         rightTabs.addTab("Vista previa", previewPanel);
         rightTabs.addTab("Metadatos",    metadataPanel);
         rightTabs.addTab("🔊 Audio",     audioExportPanel);
+        int audioTabIndex = rightTabs.indexOfComponent(audioExportPanel);
+        if (audioTabIndex >= 0) {
+            rightTabs.setForegroundAt(audioTabIndex, Color.RED);
+        }
 
         treePanel.setOnChapterSelected(chapter -> {
             rightTabs.setSelectedComponent(previewPanel);
